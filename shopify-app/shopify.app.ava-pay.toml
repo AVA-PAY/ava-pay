@@ -71,3 +71,14 @@ embedded = false
 url = "https://app.avalayer.com/proxy"
 subpath = "ava-pay"
 prefix = "apps"
+
+# Network access on the online store (required from 2026-12-08 for apps with a
+# theme app extension or an app proxy; we have both). Empty on purpose: the app
+# embed loads {{ shop.url }}/apps/ava-pay/embed.js, and that script only calls
+# /apps/ava-pay/verify and navigates to /discount/..., all on the store's own
+# domain. Shopify says to leave the app proxy URL out because the store serves
+# proxy pages from its own domain, so app.avalayer.com does not belong here.
+# If the storefront code ever loads from or calls another host, list it here.
+# https://shopify.dev/docs/apps/build/security/storefront/declare-network-access
+[network_access]
+allowed_sources = []
