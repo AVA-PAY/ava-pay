@@ -8,9 +8,10 @@
  *
  * Loads Automattic\WooCommerce\Internal\ComingSoon\ComingSoonHelper and
  * ComingSoonRequestHandler from a WooCommerce checkout, found at
- * AVA_PAY_WC_SOURCE (CI downloads the same woocommerce.zip that
- * .wp-env.json installs, and fails if it is missing) or in a local wp-env
- * cache. Skipped without either.
+ * AVA_PAY_WC_SOURCE (CI runs the suite twice, against the latest stable
+ * release and against the development zip that .wp-env.json installs, and
+ * fails if either is missing) or in a local wp-env cache. Skipped without
+ * either.
  * If WooCommerce ever moves the placeholder to an earlier hook, this fails
  * and the notice wording ("Agents that visit are still listed") has to be
  * re-checked. The end-to-end proof in real WordPress is in the 0.4.1 PR body.
@@ -36,11 +37,22 @@ final class ComingSoonGateTest extends TestCase {
 	const HANDLER = 'Automattic\\WooCommerce\\Internal\\ComingSoon\\ComingSoonRequestHandler';
 
 	/**
-	 * Every hook WooCommerce's handler registers while the store is hidden.
-	 * template_include serves the placeholder; the other three style it and
-	 * none of them can end the request.
+	 * Every hook WooCommerce's handler registers while the store is hidden,
+	 * by WooCommerce version. Through 11.3 template_include serves the
+	 * placeholder and the other three style it. From 11.4 the handler adds
+	 * two more template_include callbacks (a classic-theme guard at
+	 * priority 9 and a PHP template selector at PHP_INT_MAX) and no longer
+	 * hooks after_setup_theme. In both shapes nothing is hooked ahead of
+	 * template_include, so none of them can end the request before the
+	 * page-visit gate has run.
 	 */
-	const EXPECTED_HOOKS = array( 'after_setup_theme', 'template_include', 'wp_enqueue_scripts', 'wp_theme_json_data_theme' );
+	const EXPECTED_HOOKS = array(
+		'through 11.3' => array( 'after_setup_theme', 'template_include', 'wp_enqueue_scripts', 'wp_theme_json_data_theme' ),
+		'from 11.4'    => array( 'template_include', 'template_include', 'template_include', 'wp_enqueue_scripts', 'wp_theme_json_data_theme' ),
+	);
+
+	/** The handler's own template_include callbacks across those versions. */
+	const TEMPLATE_INCLUDE_METHODS = array( 'handle_template_include', 'remove_other_template_include_callbacks', 'handle_classic_template_include' );
 
 	/** @var string */
 	private static $source = '';
@@ -82,8 +94,17 @@ final class ComingSoonGateTest extends TestCase {
 		$GLOBALS['ava_test_options'] = array();
 		$GLOBALS['ava_test_hooks']   = array();
 		$GLOBALS['ava_test_can']     = false;
-		$property                    = new ReflectionProperty( self::HANDLER, 'show_coming_soon' );
-		$property->setValue( null, false );
+		$this->forget_decision();
+	}
+
+	/**
+	 * Clear the handler's cached answer to "show the placeholder?", as a new
+	 * request would. The default is false through 11.3 and null (undecided)
+	 * from 11.4, so it is read from the class instead of assumed.
+	 */
+	private function forget_decision(): void {
+		$property = new ReflectionProperty( self::HANDLER, 'show_coming_soon' );
+		$property->setValue( null, $property->getDefaultValue() );
 	}
 
 	/**
@@ -122,14 +143,19 @@ final class ComingSoonGateTest extends TestCase {
 
 			$names = array_column( $hooks, 0 );
 			sort( $names );
-			$this->assertSame( self::EXPECTED_HOOKS, $names, "store_pages_only={$store_pages_only}: WooCommerce's Coming soon hooks changed; re-check the notice wording" );
+			$this->assertContains( $names, self::EXPECTED_HOOKS, "store_pages_only={$store_pages_only}: WooCommerce's Coming soon hooks changed; re-check the notice wording" );
 			$this->assertNotContains( 'template_redirect', $names );
 
+			$methods = array();
 			foreach ( $hooks as $hook ) {
 				if ( 'template_include' === $hook[0] ) {
-					$this->assertSame( array( $handler, 'handle_template_include' ), $hook[1] );
+					$this->assertIsArray( $hook[1] );
+					$this->assertSame( $handler, $hook[1][0], 'every template_include callback is the handler\'s own' );
+					$this->assertContains( $hook[1][1], self::TEMPLATE_INCLUDE_METHODS );
+					$methods[] = $hook[1][1];
 				}
 			}
+			$this->assertContains( 'handle_template_include', $methods );
 		}
 	}
 
@@ -160,6 +186,9 @@ final class ComingSoonGateTest extends TestCase {
 		$GLOBALS['ava_test_can'] = true;
 		$this->assertFalse( $should_show->invoke( $handler ), 'manage_woocommerce sees the real store' );
 
+		// A second request. From 11.4 the answer is cached for the rest of
+		// the request, so the manager's "no" would otherwise be reused here.
+		$this->forget_decision();
 		$GLOBALS['ava_test_can'] = false;
 		$this->assertTrue( $should_show->invoke( $handler ), 'a visitor who is not logged in gets the placeholder' );
 	}
