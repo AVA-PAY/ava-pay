@@ -66,18 +66,48 @@ jobs:
           npx tsx woocommerce-plugin/scripts/generate-forwarding-golden.ts
           npx tsx woocommerce-plugin/scripts/generate-page-visit-fixtures.ts
           git diff --exit-code woocommerce-plugin/tests/fixtures/policy-golden.json woocommerce-plugin/tests/fixtures/forwarding-golden.json woocommerce-plugin/tests/fixtures/page-visit-fixtures.json
-      - name: Fetch WooCommerce (the Coming soon pin in ComingSoonGateTest)
+      - name: Fetch WooCommerce, stable and development (the Coming soon pin in ComingSoonGateTest)
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/woocommerce.zip" https://downloads.wordpress.org/plugin/woocommerce.zip
-          unzip -q "$RUNNER_TEMP/woocommerce.zip" -d "$RUNNER_TEMP"
-          grep -m1 'Version:' "$RUNNER_TEMP/woocommerce/woocommerce.php"
-      - name: PHPUnit
+          # latest-stable is what merchants run. The unversioned zip is the
+          # development build: it carries betas ahead of release, and it is
+          # what .wp-env.json installs.
+          for build in latest-stable development; do
+            url=https://downloads.wordpress.org/plugin/woocommerce.zip
+            if [ "$build" = latest-stable ]; then
+              url=https://downloads.wordpress.org/plugin/woocommerce.latest-stable.zip
+            fi
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/wc-$build.zip" "$url"
+            mkdir -p "$RUNNER_TEMP/wc-$build"
+            unzip -q "$RUNNER_TEMP/wc-$build.zip" -d "$RUNNER_TEMP/wc-$build"
+            echo "$build: $(grep -m1 'Version:' "$RUNNER_TEMP/wc-$build/woocommerce/woocommerce.php")"
+          done
+      - name: PHPUnit, against both WooCommerce builds
         working-directory: woocommerce-plugin
-        env:
-          AVA_PAY_WC_SOURCE: ${{ runner.temp }}/woocommerce
         run: |
           composer install --no-interaction --no-progress
-          ./vendor/bin/phpunit
+          # Run both builds even if the first fails, and put each failure on
+          # the run page (an annotation and the job summary), where it can be
+          # read without access to the logs. pipefail, because the default
+          # shell here is "bash -e" and tee would otherwise hide a failure.
+          set -o pipefail
+          status=0
+          for build in latest-stable development; do
+            version=$(grep -m1 'Version:' "$RUNNER_TEMP/wc-$build/woocommerce/woocommerce.php" | sed 's/.*Version:[[:space:]]*//')
+            echo "::group::PHPUnit against WooCommerce $build ($version)"
+            if ! AVA_PAY_WC_SOURCE="$RUNNER_TEMP/wc-$build/woocommerce" ./vendor/bin/phpunit --colors=never --no-progress 2>&1 | tee "$RUNNER_TEMP/phpunit-$build.txt"; then
+              status=1
+              failed=$(grep -E '^[0-9]+\) ' "$RUNNER_TEMP/phpunit-$build.txt" | head -5 | tr '\n' ' ')
+              echo "::error title=PHPUnit failed against WooCommerce $build ($version)::${failed:-see the job summary}"
+              {
+                echo "### PHPUnit failed against WooCommerce $build ($version)"
+                echo '```'
+                tail -n 80 "$RUNNER_TEMP/phpunit-$build.txt"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo "::endgroup::"
+          done
+          exit $status
 
   docker:
     name: Docker build smoke test
